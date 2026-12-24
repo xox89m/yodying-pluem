@@ -15,6 +15,9 @@ import {
   SlidersHorizontal,
   Link2,
   Radio,
+  Share2,
+  Check,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   ActiveNavTab,
@@ -28,6 +31,7 @@ import {
   AuthExpiredError,
   computeSpreadsheetFingerprint,
   extractSpreadsheetId,
+  fetchPublicSpreadsheetData,
   fetchSpreadsheetData,
   listUserSpreadsheets,
   TARGET_SPREADSHEET_NAME,
@@ -44,11 +48,16 @@ import { RawSheetView } from './RawSheetView';
 import { SpreadsheetPickerModal } from './SpreadsheetPickerModal';
 import { DashboardSkeleton } from './DashboardSkeleton';
 
+export type WorkspaceSource =
+  | { type: 'oauth'; user: User; token: string }
+  | { type: 'public'; sheetUrlOrId: string; customTabs: string[] }
+  | { type: 'local'; data: SpreadsheetData };
+
 interface AuthenticatedWorkspaceProps {
-  user: User;
-  token: string;
-  onLogout: () => void;
+  source: WorkspaceSource;
+  onExit: () => void;
   onAuthExpired: (message: string) => void;
+  onChangePublicSheet: (sheetUrlOrId: string, customTabs: string[]) => void;
 }
 
 const LAST_SHEET_STORAGE_KEY = 'geo_blitz_last_spreadsheet_id';
@@ -65,32 +74,45 @@ const NAV_ITEMS: Array<{
 ];
 
 export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
-  user,
-  token,
-  onLogout,
+  source,
+  onExit,
   onAuthExpired,
+  onChangePublicSheet,
 }) => {
   const [activeNav, setActiveNav] = useState<ActiveNavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [publicLinkModalOpen, setPublicLinkModalOpen] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [driveFiles, setDriveFiles] = useState<DriveSpreadsheet[]>([]);
-  const [isLoadingFiles, setIsLoadingFiles] = useState(true);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(source.type === 'oauth');
 
-  const [spreadsheet, setSpreadsheet] = useState<SpreadsheetData | null>(null);
-  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [spreadsheet, setSpreadsheet] = useState<SpreadsheetData | null>(
+    source.type === 'local' ? source.data : null
+  );
+  const [isLoadingSheet, setIsLoadingSheet] = useState(source.type === 'public');
   const [isSilentSyncing, setIsSilentSyncing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Real-time auto-sync state (enabled by default every 10 seconds)
-  const [syncIntervalSec, setSyncIntervalSec] = useState<number>(10);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  // Real-time auto-sync state (enabled by default every 10 seconds for Google Sheets)
+  const [syncIntervalSec, setSyncIntervalSec] = useState<number>(
+    source.type === 'local' ? 0 : 10
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(
+    source.type === 'local' ? source.data.fetchedAt : null
+  );
   const [recentUpdateNotice, setRecentUpdateNotice] = useState<string | null>(null);
   const fingerprintRef = useRef<string | null>(null);
   const isSyncInFlightRef = useRef<boolean>(false);
 
-  // Inline URL quick-connect on empty state
-  const [quickUrl, setQuickUrl] = useState('');
+  // Quick URL / Public sheet modal inputs
+  const [quickUrl, setQuickUrl] = useState(
+    source.type === 'public' ? source.sheetUrlOrId : ''
+  );
+  const [quickTabs, setQuickTabs] = useState(
+    source.type === 'public' ? source.customTabs.join(', ') : ''
+  );
   const [quickUrlError, setQuickUrlError] = useState<string | null>(null);
 
   const [selectedTabTitle, setSelectedTabTitle] = useState<string | 'ALL'>('ALL');
@@ -102,8 +124,44 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
   >({});
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
 
-  const loadSpreadsheetById = useCallback(
+  const oauthToken = source.type === 'oauth' ? source.token : null;
+  const publicSheetUrlOrId = source.type === 'public' ? source.sheetUrlOrId : null;
+  const publicCustomTabsKey =
+    source.type === 'public' ? source.customTabs.join(',') : '';
+
+  const applyFetchedData = useCallback(
+    (data: SpreadsheetData, silent: boolean, resetView: boolean) => {
+      const nextFingerprint = computeSpreadsheetFingerprint(data);
+      const hasChanged =
+        fingerprintRef.current !== null && fingerprintRef.current !== nextFingerprint;
+
+      fingerprintRef.current = nextFingerprint;
+      setLastSyncedAt(data.fetchedAt);
+      setLoadError(null);
+
+      if (!silent || hasChanged) {
+        setSpreadsheet(data);
+      }
+
+      if (silent && hasChanged) {
+        setRecentUpdateNotice('อัปเดตข้อมูลใหม่จาก Google Sheets แล้ว');
+      }
+
+      if (resetView) {
+        setSelectedTabTitle('ALL');
+        setSelectedGrade('ALL');
+        setMappingOverrides({});
+        setCustomMaxScore(null);
+        setSelectedStudentId(null);
+      }
+    },
+    []
+  );
+
+  // OAuth spreadsheet loader
+  const loadOAuthSpreadsheetById = useCallback(
     async (spreadsheetId: string, options: { silent?: boolean; resetView?: boolean } = {}) => {
+      if (!oauthToken) return;
       const { silent = false, resetView = false } = options;
 
       if (silent && isSyncInFlightRef.current) return;
@@ -117,43 +175,18 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
       }
 
       try {
-        const data = await fetchSpreadsheetData(token, spreadsheetId);
-        const nextFingerprint = computeSpreadsheetFingerprint(data);
-        const hasChanged =
-          fingerprintRef.current !== null && fingerprintRef.current !== nextFingerprint;
-
-        fingerprintRef.current = nextFingerprint;
-        setLastSyncedAt(data.fetchedAt);
-        setLoadError(null);
-
+        const data = await fetchSpreadsheetData(oauthToken, spreadsheetId);
         try {
           window.localStorage.setItem(LAST_SHEET_STORAGE_KEY, data.spreadsheetId);
         } catch {
-          // Ignore storage quota errors
+          // Ignore storage errors
         }
-
-        // Only replace spreadsheet state when initial load or data actually changed
-        if (!silent || hasChanged) {
-          setSpreadsheet(data);
-        }
-
-        if (silent && hasChanged) {
-          setRecentUpdateNotice('อัปเดตข้อมูลใหม่จาก Google Sheets แล้ว');
-        }
-
-        if (resetView) {
-          setSelectedTabTitle('ALL');
-          setSelectedGrade('ALL');
-          setMappingOverrides({});
-          setCustomMaxScore(null);
-          setSelectedStudentId(null);
-        }
+        applyFetchedData(data, silent, resetView);
       } catch (err) {
         if (err instanceof AuthExpiredError) {
           onAuthExpired(err.message);
           return;
         }
-        // On rate limit during background polling, gently slow interval instead of showing fatal error
         if (silent && err instanceof ApiFetchError && err.status === 429) {
           setSyncIntervalSec((prev) => (prev > 0 ? Math.max(prev, 30) : prev));
           return;
@@ -167,32 +200,165 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
         }
       } finally {
         isSyncInFlightRef.current = false;
-        if (silent) {
-          setIsSilentSyncing(false);
-        } else {
-          setIsLoadingSheet(false);
-        }
+        if (silent) setIsSilentSyncing(false);
+        else setIsLoadingSheet(false);
       }
     },
-    [token, onAuthExpired]
+    [oauthToken, onAuthExpired, applyFetchedData]
   );
 
-  // Auto-clear update notice after 5 seconds
+  // Public (No-Login) spreadsheet loader
+  const loadPublicSpreadsheet = useCallback(
+    async (
+      sheetUrlOrId: string,
+      customTabs: string[],
+      options: { silent?: boolean; resetView?: boolean } = {}
+    ) => {
+      const { silent = false, resetView = false } = options;
+      if (silent && isSyncInFlightRef.current) return;
+      isSyncInFlightRef.current = true;
+
+      if (silent) {
+        setIsSilentSyncing(true);
+      } else {
+        setIsLoadingSheet(true);
+        setLoadError(null);
+      }
+
+      try {
+        const data = await fetchPublicSpreadsheetData(sheetUrlOrId, customTabs);
+        applyFetchedData(data, silent, resetView);
+      } catch (err) {
+        if (!silent) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'ไม่สามารถโหลดข้อมูลจากลิงก์ Google Sheets นี้ได้';
+          setLoadError(
+            msg.includes('Failed to fetch')
+              ? 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาตรวจสอบว่าไฟล์ตั้งค่าแชร์เป็น “ทุกคนที่มีลิงก์ (ผู้มีสิทธิ์อ่าน)” แล้วลองใหม่อีกครั้ง'
+              : msg
+          );
+        }
+      } finally {
+        isSyncInFlightRef.current = false;
+        if (silent) setIsSilentSyncing(false);
+        else setIsLoadingSheet(false);
+      }
+    },
+    [applyFetchedData]
+  );
+
+  // Initial load for Public mode
+  useEffect(() => {
+    if (source.type !== 'public' || !publicSheetUrlOrId) return;
+    fingerprintRef.current = null;
+    setQuickUrl(publicSheetUrlOrId);
+    setQuickTabs(publicCustomTabsKey);
+    const tabs = publicCustomTabsKey
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    void loadPublicSpreadsheet(publicSheetUrlOrId, tabs, { silent: false, resetView: true });
+  }, [source.type, publicSheetUrlOrId, publicCustomTabsKey, loadPublicSpreadsheet]);
+
+  // Initial load for Local CSV mode
+  useEffect(() => {
+    if (source.type === 'local') {
+      setSpreadsheet(source.data);
+      setLastSyncedAt(source.data.fetchedAt);
+      setIsLoadingSheet(false);
+      setIsLoadingFiles(false);
+      setLoadError(null);
+    }
+  }, [source]);
+
+  // OAuth Drive discovery
+  const discoverSpreadsheets = useCallback(
+    async (searchQuery?: string, autoLoadBest = false) => {
+      if (!oauthToken) return;
+      setIsLoadingFiles(true);
+      if (autoLoadBest) setLoadError(null);
+      try {
+        const { files, bestMatch } = await listUserSpreadsheets(oauthToken, searchQuery);
+        setDriveFiles(files);
+        if (autoLoadBest) {
+          let lastId: string | null = null;
+          try {
+            lastId = window.localStorage.getItem(LAST_SHEET_STORAGE_KEY);
+          } catch {
+            lastId = null;
+          }
+          if (bestMatch) {
+            await loadOAuthSpreadsheetById(bestMatch.id, { resetView: true });
+          } else if (lastId) {
+            await loadOAuthSpreadsheetById(lastId, { resetView: true });
+          }
+        }
+      } catch (err) {
+        if (err instanceof AuthExpiredError) {
+          onAuthExpired(err.message);
+          return;
+        }
+        if (autoLoadBest) {
+          let lastId: string | null = null;
+          try {
+            lastId = window.localStorage.getItem(LAST_SHEET_STORAGE_KEY);
+          } catch {
+            lastId = null;
+          }
+          if (lastId) {
+            await loadOAuthSpreadsheetById(lastId, { resetView: true });
+          } else {
+            setLoadError(
+              err instanceof Error
+                ? `ไม่สามารถค้นหาไฟล์ใน Google Drive ได้ (${err.message}) — คุณสามารถวางลิงก์ Google Sheets ด้านล่างเพื่อเปิดได้ทันที`
+                : 'ไม่สามารถค้นหาไฟล์ใน Google Drive ได้ กรุณาวางลิงก์ Google Sheets โดยตรง'
+            );
+          }
+        }
+      } finally {
+        setIsLoadingFiles(false);
+      }
+    },
+    [oauthToken, onAuthExpired, loadOAuthSpreadsheetById]
+  );
+
+  useEffect(() => {
+    if (source.type === 'oauth') {
+      void discoverSpreadsheets(undefined, true);
+    }
+  }, [source.type, discoverSpreadsheets]);
+
+  // Auto-clear update toast after 5 seconds
   useEffect(() => {
     if (!recentUpdateNotice) return;
     const timer = window.setTimeout(() => setRecentUpdateNotice(null), 5000);
     return () => window.clearTimeout(timer);
   }, [recentUpdateNotice]);
 
-  // Real-time polling interval + visibility/focus instant sync
+  // Real-time polling interval + visibility/focus instant sync (works in BOTH Public & OAuth modes!)
   useEffect(() => {
-    if (!spreadsheet?.spreadsheetId || syncIntervalSec <= 0) return;
-
-    const spreadsheetId = spreadsheet.spreadsheetId;
+    if (source.type === 'local' || syncIntervalSec <= 0) return;
+    if (source.type === 'oauth' && !spreadsheet?.spreadsheetId) return;
+    if (source.type === 'public' && !publicSheetUrlOrId) return;
 
     const triggerSync = () => {
-      if (document.visibilityState === 'visible') {
-        void loadSpreadsheetById(spreadsheetId, { silent: true, resetView: false });
+      if (document.visibilityState !== 'visible') return;
+      if (source.type === 'oauth' && spreadsheet?.spreadsheetId) {
+        void loadOAuthSpreadsheetById(spreadsheet.spreadsheetId, {
+          silent: true,
+          resetView: false,
+        });
+      } else if (source.type === 'public' && publicSheetUrlOrId) {
+        const tabs = publicCustomTabsKey
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        void loadPublicSpreadsheet(publicSheetUrlOrId, tabs, {
+          silent: true,
+          resetView: false,
+        });
       }
     };
 
@@ -212,74 +378,77 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [spreadsheet?.spreadsheetId, syncIntervalSec, loadSpreadsheetById]);
+  }, [
+    source.type,
+    spreadsheet?.spreadsheetId,
+    publicSheetUrlOrId,
+    publicCustomTabsKey,
+    syncIntervalSec,
+    loadOAuthSpreadsheetById,
+    loadPublicSpreadsheet,
+  ]);
 
-  const discoverSpreadsheets = useCallback(
-    async (searchQuery?: string, autoLoadBest = false) => {
-      setIsLoadingFiles(true);
-      if (autoLoadBest) setLoadError(null);
-      try {
-        const { files, bestMatch } = await listUserSpreadsheets(token, searchQuery);
-        setDriveFiles(files);
-        if (autoLoadBest) {
-          let lastId: string | null = null;
-          try {
-            lastId = window.localStorage.getItem(LAST_SHEET_STORAGE_KEY);
-          } catch {
-            lastId = null;
-          }
-
-          if (bestMatch) {
-            await loadSpreadsheetById(bestMatch.id, { resetView: true });
-          } else if (lastId) {
-            await loadSpreadsheetById(lastId, { resetView: true });
-          }
-        }
-      } catch (err) {
-        if (err instanceof AuthExpiredError) {
-          onAuthExpired(err.message);
-          return;
-        }
-        if (autoLoadBest) {
-          // If Drive listing fails (e.g., Drive API restriction), still try last saved sheet ID if present
-          let lastId: string | null = null;
-          try {
-            lastId = window.localStorage.getItem(LAST_SHEET_STORAGE_KEY);
-          } catch {
-            lastId = null;
-          }
-          if (lastId) {
-            await loadSpreadsheetById(lastId, { resetView: true });
-          } else {
-            setLoadError(
-              err instanceof Error
-                ? `ไม่สามารถค้นหาไฟล์ใน Google Drive ได้ (${err.message}) — คุณสามารถวางลิงก์ Google Sheets ด้านล่างเพื่อเปิดได้ทันที`
-                : 'ไม่สามารถค้นหาไฟล์ใน Google Drive ได้ กรุณาวางลิงก์ Google Sheets โดยตรง'
-            );
-          }
-        }
-      } finally {
-        setIsLoadingFiles(false);
-      }
-    },
-    [token, onAuthExpired, loadSpreadsheetById]
-  );
-
-  useEffect(() => {
-    discoverSpreadsheets(undefined, true);
-  }, [discoverSpreadsheets]);
+  const handleManualRefresh = () => {
+    if (source.type === 'oauth' && spreadsheet) {
+      void loadOAuthSpreadsheetById(spreadsheet.spreadsheetId, {
+        silent: false,
+        resetView: false,
+      });
+    } else if (source.type === 'public' && publicSheetUrlOrId) {
+      const tabs = publicCustomTabsKey
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      void loadPublicSpreadsheet(publicSheetUrlOrId, tabs, {
+        silent: false,
+        resetView: false,
+      });
+    }
+  };
 
   const handleQuickUrlSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = extractSpreadsheetId(quickUrl);
-    if (!id) {
+    const trimmed = quickUrl.trim();
+    const isPubCsv = /\/pub\?/.test(trimmed) && trimmed.includes('output=csv');
+    const id = extractSpreadsheetId(trimmed);
+
+    if (!isPubCsv && !id) {
       setQuickUrlError(
         'ไม่พบรหัสไฟล์ในลิงก์ กรุณาวางลิงก์ Google Sheets เช่น https://docs.google.com/spreadsheets/d/...'
       );
       return;
     }
+
     setQuickUrlError(null);
-    void loadSpreadsheetById(id, { resetView: true });
+    if (source.type === 'oauth' && id) {
+      void loadOAuthSpreadsheetById(id, { resetView: true });
+    } else {
+      const tabs = quickTabs
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      onChangePublicSheet(trimmed, tabs);
+      setPublicLinkModalOpen(false);
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    if (source.type !== 'public' || !publicSheetUrlOrId) return;
+    const sheetId = extractSpreadsheetId(publicSheetUrlOrId) ?? publicSheetUrlOrId;
+    const url = new URL(window.location.href);
+    url.searchParams.set('sheet', sheetId);
+    if (publicCustomTabsKey) {
+      url.searchParams.set('tabs', publicCustomTabsKey);
+    } else {
+      url.searchParams.delete('tabs');
+    }
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      setCopiedShareLink(true);
+      window.setTimeout(() => setCopiedShareLink(false), 2500);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
   };
 
   const parsedDataset = useMemo(() => {
@@ -391,6 +560,15 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
     }
   }, [lastSyncedAt, spreadsheet?.fetchedAt]);
 
+  const openChangeSheetDialog = () => {
+    if (source.type === 'oauth') {
+      setPickerOpen(true);
+    } else {
+      setPublicLinkModalOpen(true);
+    }
+    setMobileMenuOpen(false);
+  };
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
       {/* Brand Header */}
@@ -440,13 +618,15 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
 
         {/* Active Spreadsheet & Real-Time Sync Control Block */}
         <div className="pt-5 mt-5 border-t border-slate-100 px-2 space-y-3">
-          <p className="text-xs font-medium text-slate-400 px-1.5">แหล่งข้อมูล Google Sheets</p>
+          <p className="text-xs font-medium text-slate-400 px-1.5">
+            {source.type === 'local' ? 'แหล่งข้อมูลไฟล์ CSV' : 'แหล่งข้อมูล Google Sheets'}
+          </p>
           <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-lg">
             <div className="flex items-start gap-2">
               <FileSpreadsheet className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-900 leading-snug break-words">
-                  {spreadsheet ? spreadsheet.title : 'ยังไม่ได้เลือกไฟล์'}
+                  {spreadsheet ? spreadsheet.title : 'กำลังเชื่อมต่อสเปรดชีต...'}
                 </p>
                 {spreadsheet && (
                   <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
@@ -456,7 +636,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
               </div>
             </div>
 
-            {spreadsheet && (
+            {source.type !== 'local' && (
               <div className="mt-3 pt-3 border-t border-slate-200/80">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
@@ -489,39 +669,78 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setPickerOpen(true);
-                setMobileMenuOpen(false);
-              }}
-              className="mt-3 w-full py-1.5 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-            >
-              เปลี่ยนไฟล์สเปรดชีต
-            </button>
+            <div className="mt-3 space-y-2">
+              <button
+                type="button"
+                onClick={openChangeSheetDialog}
+                className="w-full py-1.5 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                {source.type === 'public' ? 'เปลี่ยนลิงก์ / ระบุชื่อแท็บ' : 'เปลี่ยนไฟล์สเปรดชีต'}
+              </button>
+
+              {source.type === 'public' && (
+                <button
+                  type="button"
+                  onClick={handleCopyShareLink}
+                  className="w-full py-1.5 px-3 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200/80 rounded-md hover:bg-teal-100/70 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedShareLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>คัดลอกลิงก์แล้ว</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>คัดลอกลิงก์เปิดทันที</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </nav>
 
-      {/* Account Footer */}
+      {/* Footer / Connection Mode */}
       <div className="p-4 border-t border-slate-200 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-900 truncate">
-              {user.displayName || 'ผู้ใช้งาน Google'}
-            </p>
-            <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+        {source.type === 'oauth' ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {source.user.displayName || 'ผู้ใช้งาน Google'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">{source.user.email}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onExit}
+              title="ออกจากระบบ"
+              aria-label="ออกจากระบบ"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            title="ออกจากระบบ"
-            aria-label="ออกจากระบบ"
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {source.type === 'public' ? 'โหมดลิงก์สาธารณะ' : 'โหมดไฟล์ CSV'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">ใช้งานโดยไม่ต้องล็อกอิน</p>
+            </div>
+            <button
+              type="button"
+              onClick={onExit}
+              title="กลับหน้าเชื่อมต่อ"
+              aria-label="กลับหน้าเชื่อมต่อ"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -546,7 +765,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
 
       {/* Main Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb on left, 1-2 single-line actions on right */}
+        {/* Top Bar Contract */}
         <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -571,20 +790,15 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setPickerOpen(true)}
+              onClick={openChangeSheetDialog}
               className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              เลือกชีต
+              เปลี่ยนชีต
             </button>
-            {spreadsheet && (
+            {source.type !== 'local' && (
               <button
                 type="button"
-                onClick={() =>
-                  loadSpreadsheetById(spreadsheet.spreadsheetId, {
-                    silent: false,
-                    resetView: false,
-                  })
-                }
+                onClick={handleManualRefresh}
                 disabled={isLoadingSheet || isSilentSyncing}
                 className="h-9 px-3.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -621,24 +835,22 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold">ไม่สามารถโหลดข้อมูลสเปรดชีตได้</p>
-                  <p className="text-xs text-rose-700 mt-0.5 break-words">{loadError}</p>
+                  <p className="text-xs text-rose-700 mt-0.5 break-words leading-relaxed">
+                    {loadError}
+                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setPickerOpen(true)}
+                  onClick={openChangeSheetDialog}
                   className="px-3.5 py-2 text-xs font-medium text-rose-800 bg-white border border-rose-200 rounded-lg hover:bg-rose-100/50 cursor-pointer"
                 >
-                  เลือกไฟล์อื่น
+                  เปลี่ยนลิงก์ชีต
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    spreadsheet
-                      ? loadSpreadsheetById(spreadsheet.spreadsheetId, { resetView: false })
-                      : discoverSpreadsheets(undefined, true)
-                  }
+                  onClick={handleManualRefresh}
                   className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-700 rounded-lg hover:bg-rose-800 cursor-pointer"
                 >
                   ลองใหม่อีกครั้ง
@@ -651,7 +863,6 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
           {isLoadingSheet || (isLoadingFiles && !spreadsheet) ? (
             <DashboardSkeleton />
           ) : !spreadsheet ? (
-            /* Real Empty State with Direct Paste URL + Picker */
             <section className="bg-white border border-slate-200 rounded-xl p-8 max-w-2xl mx-auto mt-6">
               <div className="text-center">
                 <div className="w-12 h-12 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto mb-4">
@@ -661,8 +872,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                   เลือกไฟล์สเปรดชีต Geo Blitz เพื่อเริ่มวิเคราะห์
                 </h2>
                 <p className="text-sm text-slate-600 mt-2 leading-relaxed max-w-lg mx-auto">
-                  ไม่พบไฟล์ชื่อ “{TARGET_SPREADSHEET_NAME}” โดยอัตโนมัติใน Google Drive ของคุณ
-                  วางลิงก์ Google Sheets ด้านล่าง หรือเลือกจากรายการไฟล์ได้เลย
+                  วางลิงก์ไฟล์ “{TARGET_SPREADSHEET_NAME}” ด้านล่างเพื่อเริ่มโหลดข้อมูลและสร้างกราฟทันที
                 </p>
               </div>
 
@@ -687,29 +897,21 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                   เชื่อมต่อชีตนี้
                 </button>
               </form>
-              {quickUrlError && (
-                <p className="mt-2 text-xs text-rose-700">{quickUrlError}</p>
-              )}
+              {quickUrlError && <p className="mt-2 text-xs text-rose-700">{quickUrlError}</p>}
 
-              <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen(true)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  เลือกจากรายการ Google Drive ({driveFiles.length} ไฟล์)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => discoverSpreadsheets(undefined, true)}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
-                >
-                  ค้นหาอีกครั้ง
-                </button>
-              </div>
+              {source.type === 'oauth' && (
+                <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(true)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    เลือกจากรายการ Google Drive ({driveFiles.length} ไฟล์)
+                  </button>
+                </div>
+              )}
             </section>
           ) : parsedDataset && parsedDataset.students.length === 0 && activeNav !== 'raw' ? (
-            /* Loaded spreadsheet but 0 parsed rows -> guide directly to column mapper */
             <section className="bg-white border border-slate-200 rounded-xl p-8 max-w-2xl mx-auto mt-8 text-center">
               <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto mb-4">
                 <SlidersHorizontal className="w-6 h-6" />
@@ -731,7 +933,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPickerOpen(true)}
+                  onClick={openChangeSheetDialog}
                   className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   เปลี่ยนไฟล์สเปรดชีต
@@ -748,21 +950,25 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                       {spreadsheet.title}
                     </h2>
                     <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            syncIntervalSec > 0 ? 'bg-emerald-600' : 'bg-slate-400'
-                          }`}
-                        />
-                        {syncIntervalSec > 0
-                          ? `อัปเดตเรียลไทม์ทุก ${syncIntervalSec} วินาที`
-                          : 'หยุดอัปเดตอัตโนมัติ'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        ซิงค์ล่าสุด {formattedUpdatedTime} น.
-                      </span>
-                      <span aria-hidden="true">·</span>
+                      {source.type !== 'local' && (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                syncIntervalSec > 0 ? 'bg-emerald-600' : 'bg-slate-400'
+                              }`}
+                            />
+                            {syncIntervalSec > 0
+                              ? `อัปเดตเรียลไทม์ทุก ${syncIntervalSec} วินาที`
+                              : 'หยุดอัปเดตอัตโนมัติ'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            ซิงค์ล่าสุด {formattedUpdatedTime} น.
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span className="font-mono tabular-nums">
                         {parsedDataset.students.length} นักเรียน
                       </span>
@@ -774,7 +980,6 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Sheet Tab Selector (only if more than 1 tab) */}
                     {spreadsheet.tabs.length > 1 && (
                       <select
                         aria-label="เลือกแท็บสเปรดชีต"
@@ -794,7 +999,6 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                       </select>
                     )}
 
-                    {/* Grade Filter Segmented Control */}
                     <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-lg">
                       <button
                         type="button"
@@ -826,7 +1030,6 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Active View */}
               {activeNav === 'overview' && (
                 <OverviewView
                   overallStats={overallStats}
@@ -879,16 +1082,98 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
         </main>
       </div>
 
-      {/* Spreadsheet Picker Modal */}
-      <SpreadsheetPickerModal
-        isOpen={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        files={driveFiles}
-        currentSpreadsheetId={spreadsheet?.spreadsheetId ?? null}
-        isLoadingList={isLoadingFiles}
-        onSearchDrive={(q) => discoverSpreadsheets(q, false)}
-        onSelectSpreadsheet={(id) => loadSpreadsheetById(id, { resetView: true })}
-      />
+      {/* OAuth Drive Picker Modal */}
+      {source.type === 'oauth' && (
+        <SpreadsheetPickerModal
+          isOpen={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          files={driveFiles}
+          currentSpreadsheetId={spreadsheet?.spreadsheetId ?? null}
+          isLoadingList={isLoadingFiles}
+          onSearchDrive={(q) => discoverSpreadsheets(q, false)}
+          onSelectSpreadsheet={(id) => loadOAuthSpreadsheetById(id, { resetView: true })}
+        />
+      )}
+
+      {/* Public Sheet Link & Tab Settings Modal */}
+      {publicLinkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="public-link-modal-title"
+        >
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <div className="flex items-center justify-between gap-4 mb-4">
+              <div>
+                <h2 id="public-link-modal-title" className="text-base font-semibold text-slate-900">
+                  เปลี่ยนลิงก์ Google Sheets (ไม่ต้องล็อกอิน)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ไฟล์ต้องตั้งค่าแชร์เป็น “ทุกคนที่มีลิงก์” (ผู้มีสิทธิ์อ่าน)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublicLinkModalOpen(false)}
+                aria-label="ปิดหน้าต่าง"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickUrlSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  ลิงก์ Google Sheets หรือ Spreadsheet ID
+                </label>
+                <input
+                  type="text"
+                  value={quickUrl}
+                  onChange={(e) => {
+                    setQuickUrl(e.target.value);
+                    if (quickUrlError) setQuickUrlError(null);
+                  }}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  ชื่อแท็บที่ต้องการโหลด (ไม่บังคับ — คั่นด้วยเครื่องหมายจุลภาค)
+                </label>
+                <input
+                  type="text"
+                  value={quickTabs}
+                  onChange={(e) => setQuickTabs(e.target.value)}
+                  placeholder="เช่น ม.1, ม.2, ม.3 หรือ Pre-Test, Post-Test"
+                  className="w-full h-10 px-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                />
+              </div>
+
+              {quickUrlError && <p className="text-xs text-rose-700">{quickUrlError}</p>}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPublicLinkModalOpen(false)}
+                  className="h-9 px-4 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+                >
+                  เชื่อมต่อและโหลดข้อมูล
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
