@@ -1,0 +1,6 @@
+{
+  "name": "Geo Blitz Analytics",
+  "description": "ระบบวิเคราะห์ผลสอบ Geo Blitz Pre-Test & Post-Test (ม.1–ม.3) เชื่อมต่อข้อมูลจาก Google Sheets พร้อมกราฟเปรียบเทียบ แยกตามระดับชั้น และรายบุคคล",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
