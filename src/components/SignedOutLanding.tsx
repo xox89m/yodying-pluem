@@ -9,12 +9,19 @@ import {
   Link2,
   Upload,
   FileSpreadsheet,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   extractSpreadsheetId,
   parseCsvToRows,
   TARGET_SPREADSHEET_NAME,
 } from '../services/googleSheets';
+import {
+  copyTextToClipboard,
+  getPinnedCopySheetUrl,
+  savePinnedCopySheetUrl,
+} from '../config/sheetLink';
 import { SpreadsheetData } from '../types/analytics';
 
 interface SignedOutLandingProps {
@@ -32,12 +39,34 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
   isSigningIn,
   notice,
 }) => {
+  const [pinnedUrl, setPinnedUrl] = useState<string>(() => getPinnedCopySheetUrl());
+  const [isEditingPinned, setIsEditingPinned] = useState<boolean>(false);
+  const [pinnedDraft, setPinnedDraft] = useState<string>(pinnedUrl);
+  const [copiedPinned, setCopiedPinned] = useState<boolean>(false);
+
   const [sheetUrl, setSheetUrl] = useState('');
   const [customTabsInput, setCustomTabsInput] = useState('');
   const [showAdvancedTabs, setShowAdvancedTabs] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [isLoadingAttached, setIsLoadingAttached] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCopyPinnedUrl = async () => {
+    if (!pinnedUrl) return;
+    const ok = await copyTextToClipboard(pinnedUrl);
+    if (ok) {
+      setCopiedPinned(true);
+      window.setTimeout(() => setCopiedPinned(false), 2500);
+    }
+  };
+
+  const handleSavePinnedUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = pinnedDraft.trim();
+    savePinnedCopySheetUrl(trimmed);
+    setPinnedUrl(trimmed);
+    setIsEditingPinned(false);
+  };
 
   const handleLoadAttachedDataset = async () => {
     setIsLoadingAttached(true);
@@ -139,8 +168,81 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
         </div>
       </header>
 
+      {/* Top Copyable Link Strip: แสดงลิงก์เป็นข้อความพร้อมปุ่มก็อปปี้ด้านบนสุด */}
+      <div className="w-full bg-teal-50/70 border-b border-teal-200/80">
+        <div className="max-w-5xl mx-auto px-6 py-3">
+          {!isEditingPinned && pinnedUrl ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-teal-900 mb-1">
+                  ลิงก์ Google Sheets ({TARGET_SPREADSHEET_NAME}) — กดก็อปปี้แล้วนำไปวางในช่องด้านล่าง:
+                </p>
+                <div className="flex items-center gap-2 bg-white border border-teal-200 rounded-lg px-3 py-2">
+                  <Link2 className="w-4 h-4 text-teal-700 shrink-0" />
+                  <code className="text-xs font-mono text-slate-800 break-all select-all flex-1">
+                    {pinnedUrl}
+                  </code>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 sm:self-end">
+                <button
+                  type="button"
+                  onClick={handleCopyPinnedUrl}
+                  className="h-9 px-4 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  {copiedPinned ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>ก็อปปี้ลิงก์แล้ว</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>ก็อปปี้ลิงก์</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSavePinnedUrl}
+              className="flex flex-col sm:flex-row sm:items-center gap-2.5"
+            >
+              <span className="text-xs font-semibold text-teal-900 whitespace-nowrap shrink-0">
+                แปะลิงก์ชีตไว้ด้านบน (ให้คนอื่นกดก็อป):
+              </span>
+              <input
+                type="text"
+                value={pinnedDraft}
+                onChange={(e) => setPinnedDraft(e.target.value)}
+                placeholder="วางลิงก์ https://docs.google.com/spreadsheets/d/... เพื่อแปะให้กดก็อปปี้ด้านบน"
+                className="flex-1 h-9 px-3 text-xs bg-white border border-teal-300 rounded-lg focus:outline-none focus:border-teal-700"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  className="h-9 px-4 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  แปะลิงก์ไว้ด้านบน
+                </button>
+                {pinnedUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingPinned(false)}
+                    className="h-9 px-3 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+
       {/* Main Content */}
-      <main className="flex-1 flex items-center justify-center px-6 py-10 lg:py-14">
+      <main className="flex-1 flex items-center justify-center px-6 py-10 lg:py-12">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
           {/* Left Column: Instant No-Login Public Sheet Connect */}
           <div className="lg:col-span-7 flex flex-col justify-center">
@@ -154,9 +256,9 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
               เชื่อมต่อ Google Sheets ได้ทันทีโดยไม่ต้องล็อกอิน
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-7">
-              วางลิงก์ไฟล์{' '}
+              กดปุ่ม <strong>ก็อปปี้ลิงก์</strong> ด้านบนแล้วนำมาวางในช่องด้านล่าง หรือวางลิงก์ไฟล์{' '}
               <span className="font-medium text-slate-900">“{TARGET_SPREADSHEET_NAME}”</span>{' '}
-              ที่เปิดแชร์แบบ <strong>ทุกคนที่มีลิงก์ดูได้</strong> เพื่อแสดงกราฟเปรียบเทียบ แยกตามระดับชั้น และรายบุคคลแบบเรียลไทม์ได้ทันทีบนทุกเบราว์เซอร์
+              เพื่อดูกราฟเปรียบเทียบ แยกตามระดับชั้น และรายบุคคลแบบเรียลไทม์ทันที
             </p>
 
             {/* Direct Link Form (No Login Required) */}
@@ -167,7 +269,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                     htmlFor="public-sheet-url"
                     className="block text-sm font-semibold text-slate-900 mb-1.5"
                   >
-                    วางลิงก์ Google Sheets (ไม่ต้องยืนยันตัวตน)
+                    วางลิงก์ Google Sheets ที่นี่
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <div className="relative flex-1">
@@ -180,7 +282,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                           setSheetUrl(e.target.value);
                           if (urlError) setUrlError(null);
                         }}
-                        placeholder="https://docs.google.com/spreadsheets/d/..."
+                        placeholder="วางลิงก์ที่ก็อปปี้มา (https://docs.google.com/spreadsheets/d/...)"
                         className="w-full h-11 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15"
                       />
                     </div>
@@ -195,7 +297,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <span>
-                    วิธีตั้งค่าในชีต: กด <strong>แชร์</strong> → <strong>ทุกคนที่มีลิงก์</strong> (ผู้มีสิทธิ์อ่าน)
+                    ตั้งค่าในชีต: กด <strong>แชร์</strong> → <strong>ทุกคนที่มีลิงก์</strong> (ผู้มีสิทธิ์อ่าน)
                   </span>
                   <button
                     type="button"
@@ -236,7 +338,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                 )}
               </form>
 
-              {/* Divider + Secondary Options (Attached Data, CSV Upload & Optional Google Sign-In) */}
+              {/* Divider + Secondary Options */}
               <div className="mt-5 pt-5 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
@@ -344,7 +446,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                       กราฟเปรียบเทียบ Pre-Test และ Post-Test
                     </h3>
                     <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                      เปรียบเทียบค่าเฉลี่ย มัธยฐาน ส่วนเบี่ยงเบนมาตรฐาน และการกระจายตัวของช่วงคะแนนก่อนเรียนและหลังเรียน
+                      เปรียบเทียบค่าเฉลี่ย มัธยฐาน ส่วนเบี่ยงเบนมาตรฐาน การกระจายตัวของช่วงคะแนน และอัตราตอบถูกรายข้อ
                     </p>
                   </div>
                 </div>
