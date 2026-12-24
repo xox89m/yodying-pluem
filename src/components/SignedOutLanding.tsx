@@ -8,6 +8,7 @@ import {
   Loader2,
   Link2,
   Upload,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   extractSpreadsheetId,
@@ -35,7 +36,32 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
   const [customTabsInput, setCustomTabsInput] = useState('');
   const [showAdvancedTabs, setShowAdvancedTabs] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [isLoadingAttached, setIsLoadingAttached] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleLoadAttachedDataset = async () => {
+    setIsLoadingAttached(true);
+    setUrlError(null);
+    try {
+      const res = await fetch(
+        './assets/aistudio/Geo_Blitz_-_______Pre-Test___Post-Test___.1-__a763c5b2.3_'
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const rows = parseCsvToRows(text);
+      if (rows.length === 0) throw new Error('ไม่พบข้อมูลในไฟล์');
+      onImportLocalCsv({
+        spreadsheetId: 'local:geo-blitz-attached',
+        title: TARGET_SPREADSHEET_NAME,
+        tabs: [{ sheetId: 0, title: 'ผลสอบ Geo Blitz', rows }],
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch {
+      setUrlError('ไม่สามารถโหลดไฟล์ที่แนบได้ กรุณาวางลิงก์ Google Sheets ด้านบนหรืออัปโหลดไฟล์ CSV');
+    } finally {
+      setIsLoadingAttached(false);
+    }
+  };
 
   const handlePublicSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,8 +236,22 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                 )}
               </form>
 
-              {/* Divider + Secondary Options (CSV Upload & Optional Google Sign-In) */}
-              <div className="mt-5 pt-5 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              {/* Divider + Secondary Options (Attached Data, CSV Upload & Optional Google Sign-In) */}
+              <div className="mt-5 pt-5 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleLoadAttachedDataset}
+                  disabled={isLoadingAttached}
+                  className="h-11 px-4 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100/70 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {isLoadingAttached ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="w-4 h-4 text-teal-700" />
+                  )}
+                  <span>เปิดข้อมูล Geo Blitz ที่แนบไว้</span>
+                </button>
+
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -225,7 +265,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                   className="h-11 px-4 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
                 >
                   <Upload className="w-4 h-4 text-slate-500" />
-                  <span>อัปโหลดไฟล์ CSV</span>
+                  <span>อัปโหลด CSV</span>
                 </button>
 
                 <button

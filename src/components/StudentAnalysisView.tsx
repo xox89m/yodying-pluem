@@ -298,6 +298,80 @@ export const StudentAnalysisView: React.FC<StudentAnalysisViewProps> = ({
                     </ResponsiveContainer>
                   </div>
                 </div>
+                {/* Time spent & Question-by-Question item detail (when present in sheet) */}
+                {(activeStudent.preTimeSec != null ||
+                  activeStudent.postTimeSec != null ||
+                  activeStudent.preItems ||
+                  activeStudent.postItems) && (
+                  <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
+                    {(activeStudent.preTimeSec != null || activeStudent.postTimeSec != null) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-mono tabular-nums">
+                        <span className="font-sans text-slate-500">เวลาที่ใช้ทำแบบทดสอบ:</span>
+                        <span>
+                          Pre {activeStudent.preTimeSec != null ? `${activeStudent.preTimeSec} วินาที` : '—'} · Post{' '}
+                          {activeStudent.postTimeSec != null ? `${activeStudent.postTimeSec} วินาที` : '—'}
+                        </span>
+                      </div>
+                    )}
+
+                    {(activeStudent.preItems || activeStudent.postItems) && (
+                      <div>
+                        <p className="text-xs text-slate-500 mb-2">
+                          ผลรายข้อ (Pre / Post): ✓ ถูก · ✕ ผิด
+                        </p>
+                        <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                          {Array.from(
+                            {
+                              length: Math.max(
+                                activeStudent.preItems?.length ?? 0,
+                                activeStudent.postItems?.length ?? 0
+                              ),
+                            },
+                            (_, i) => {
+                              const preOk = activeStudent.preItems?.[i];
+                              const postOk = activeStudent.postItems?.[i];
+                              return (
+                                <div
+                                  key={i}
+                                  className="border border-slate-200 rounded-md py-1.5 px-1 text-center font-mono text-[11px]"
+                                >
+                                  <div className="text-slate-400">ข้อ {i + 1}</div>
+                                  <div className="mt-0.5 flex items-center justify-center gap-1">
+                                    <span
+                                      className={
+                                        preOk === true
+                                          ? 'text-emerald-700 font-semibold'
+                                          : preOk === false
+                                          ? 'text-rose-600'
+                                          : 'text-slate-300'
+                                      }
+                                      title="Pre-Test"
+                                    >
+                                      {preOk === true ? '✓' : preOk === false ? '✕' : '–'}
+                                    </span>
+                                    <span className="text-slate-300">/</span>
+                                    <span
+                                      className={
+                                        postOk === true
+                                          ? 'text-teal-700 font-semibold'
+                                          : postOk === false
+                                          ? 'text-rose-600'
+                                          : 'text-slate-300'
+                                      }
+                                      title="Post-Test"
+                                    >
+                                      {postOk === true ? '✓' : postOk === false ? '✕' : '–'}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            }
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {activeStudent.note && (

@@ -18,6 +18,7 @@ import {
   Share2,
   Check,
   ArrowLeft,
+  Copy,
 } from 'lucide-react';
 import {
   ActiveNavTab,
@@ -38,6 +39,7 @@ import {
 } from '../services/googleSheets';
 import {
   computeGroupStats,
+  computeItemAccuracyStats,
   computeScoreDistribution,
   parseSpreadsheetTabs,
 } from '../utils/sheetParser';
@@ -84,6 +86,11 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [publicLinkModalOpen, setPublicLinkModalOpen] = useState(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
+  const [copiedSheetUrl, setCopiedSheetUrl] = useState(false);
+  const [topLinkInput, setTopLinkInput] = useState(
+    source.type === 'public' ? source.sheetUrlOrId : ''
+  );
+  const [topLinkError, setTopLinkError] = useState<string | null>(null);
 
   const [driveFiles, setDriveFiles] = useState<DriveSpreadsheet[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(source.type === 'oauth');
@@ -254,6 +261,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
     if (source.type !== 'public' || !publicSheetUrlOrId) return;
     fingerprintRef.current = null;
     setQuickUrl(publicSheetUrlOrId);
+    setTopLinkInput(publicSheetUrlOrId);
     setQuickTabs(publicCustomTabsKey);
     const tabs = publicCustomTabsKey
       .split(',')
@@ -432,6 +440,46 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
     }
   };
 
+  const handleTopLinkSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = topLinkInput.trim();
+    const isPubCsv = /\/pub\?/.test(trimmed) && trimmed.includes('output=csv');
+    const id = extractSpreadsheetId(trimmed);
+
+    if (!isPubCsv && !id) {
+      setTopLinkError('กรุณาวางลิงก์ Google Sheets ให้ถูกต้อง เช่น https://docs.google.com/spreadsheets/d/...');
+      return;
+    }
+
+    setTopLinkError(null);
+    if (source.type === 'oauth' && id) {
+      void loadOAuthSpreadsheetById(id, { resetView: true });
+    } else {
+      onChangePublicSheet(trimmed, []);
+    }
+  };
+
+  const handleCopySheetUrl = async () => {
+    const rawIdOrUrl =
+      source.type === 'public'
+        ? source.sheetUrlOrId
+        : spreadsheet?.spreadsheetId && !spreadsheet.spreadsheetId.startsWith('local:')
+        ? `https://docs.google.com/spreadsheets/d/${spreadsheet.spreadsheetId}/edit`
+        : topLinkInput.trim();
+
+    if (!rawIdOrUrl) return;
+    const normalizedUrl = rawIdOrUrl.startsWith('http')
+      ? rawIdOrUrl
+      : `https://docs.google.com/spreadsheets/d/${rawIdOrUrl}/edit`;
+    try {
+      await navigator.clipboard.writeText(normalizedUrl);
+      setCopiedSheetUrl(true);
+      window.setTimeout(() => setCopiedSheetUrl(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleCopyShareLink = async () => {
     if (source.type !== 'public' || !publicSheetUrlOrId) return;
     const sheetId = extractSpreadsheetId(publicSheetUrlOrId) ?? publicSheetUrlOrId;
@@ -523,6 +571,13 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
   const scoreDistribution = useMemo(() => {
     return computeScoreDistribution(filteredOverviewStudents, effectiveMaxScore);
   }, [filteredOverviewStudents, effectiveMaxScore]);
+
+  const itemAccuracyStats = useMemo(() => {
+    return computeItemAccuracyStats(
+      filteredOverviewStudents,
+      parsedDataset?.questionCount ?? 0
+    );
+  }, [filteredOverviewStudents, parsedDataset?.questionCount]);
 
   const handleSelectStudentFromAnywhere = (student: StudentRecord) => {
     setSelectedStudentId(student.id);
@@ -814,7 +869,59 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
         </header>
 
         {/* Main Workspace Canvas */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-[1440px] w-full mx-auto">
+          {/* Always-Visible Top Google Sheets Link Paste & Copy Bar */}
+          <section className="mb-5 bg-white border border-slate-200 rounded-xl p-3.5">
+            <form
+              onSubmit={handleTopLinkSubmit}
+              className="flex flex-col md:flex-row md:items-center gap-2.5"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">
+                <Link2 className="w-4 h-4 text-teal-700" />
+                <span>ลิงก์ Google Sheets:</span>
+              </div>
+              <input
+                type="text"
+                value={topLinkInput}
+                onChange={(e) => {
+                  setTopLinkInput(e.target.value);
+                  if (topLinkError) setTopLinkError(null);
+                }}
+                placeholder="วางลิงก์ Google Sheets ที่เปิดแชร์สาธารณะที่นี่ เพื่ออัปเดตข้อมูลแบบเรียลไทม์..."
+                className="flex-1 h-9 px-3 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  className="h-9 px-4 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  เชื่อมต่อชีต
+                </button>
+                {(source.type === 'public' ||
+                  (spreadsheet && !spreadsheet.spreadsheetId.startsWith('local:'))) && (
+                  <button
+                    type="button"
+                    onClick={handleCopySheetUrl}
+                    className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedSheetUrl ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <span className="text-emerald-700">คัดลอกแล้ว</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>ก็อปลิงก์ชีต</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </form>
+            {topLinkError && <p className="mt-2 text-xs text-rose-700">{topLinkError}</p>}
+          </section>
+
           {/* Live Change Toast Notification */}
           {recentUpdateNotice && (
             <div className="mb-4 px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-2">
@@ -1035,6 +1142,7 @@ export const AuthenticatedWorkspace: React.FC<AuthenticatedWorkspaceProps> = ({
                   overallStats={overallStats}
                   gradeStats={gradeStatsList}
                   distribution={scoreDistribution}
+                  itemAccuracyStats={itemAccuracyStats}
                   students={filteredOverviewStudents}
                   maxScore={effectiveMaxScore}
                   selectedGrade={selectedGrade}

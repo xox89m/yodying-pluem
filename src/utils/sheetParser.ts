@@ -2,6 +2,7 @@ import {
   ColumnMapping,
   DistributionBin,
   GroupStats,
+  ItemAccuracyStat,
   ParsedDataset,
   ParsedTabInfo,
   SheetTabRaw,
@@ -9,6 +10,7 @@ import {
 } from '../types/analytics';
 
 const NAME_KEYWORDS = [
+  'ชื่อ-สกุล / เลขที่',
   'ชื่อ-นามสกุล',
   'ชื่อ-สกุล',
   'ชื่อ นามสกุล',
@@ -35,6 +37,8 @@ const NAME_KEYWORDS = [
 ];
 
 const ID_KEYWORDS = [
+  'session id',
+  'session_id',
   'รหัสนักเรียน',
   'รหัสประจำตัว',
   'เลขประจำตัว',
@@ -49,6 +53,7 @@ const ID_KEYWORDS = [
 ];
 
 const GRADE_KEYWORDS = [
+  'ชั้น/ห้อง',
   'ระดับชั้น',
   'ชั้นเรียน',
   'มัธยม',
@@ -62,6 +67,8 @@ const GRADE_KEYWORDS = [
 const ROOM_KEYWORDS = ['ห้องเรียน', 'ห้อง', 'classroom', 'room', 'section', 'class'];
 
 const PRE_KEYWORDS = [
+  'คะแนนก่อนเล่น',
+  'ก่อนเล่น',
   'pre-test',
   'pre test',
   'pretest',
@@ -83,6 +90,8 @@ const PRE_KEYWORDS = [
 ];
 
 const POST_KEYWORDS = [
+  'คะแนนหลังเล่น',
+  'หลังเล่น',
   'post-test',
   'post test',
   'posttest',
@@ -104,6 +113,7 @@ const POST_KEYWORDS = [
 ];
 
 const TEST_TYPE_KEYWORDS = [
+  'รอบทดสอบ',
   'ประเภทการสอบ',
   'ประเภทแบบทดสอบ',
   'แบบทดสอบ',
@@ -118,9 +128,28 @@ const TEST_TYPE_KEYWORDS = [
   'mode',
 ];
 
-const SCORE_KEYWORDS = ['คะแนนที่ได้', 'ผลคะแนน', 'คะแนนรวม', 'คะแนน', 'score', 'point', 'total', 'mark'];
+const SCORE_KEYWORDS = [
+  'คะแนนที่ได้',
+  'ผลคะแนน',
+  'คะแนนรวม',
+  'คะแนน',
+  'score',
+  'point',
+  'total',
+  'mark',
+];
 
 const MAX_SCORE_KEYWORDS = ['คะแนนเต็ม', 'เต็ม', 'max score', 'full score', 'total score', 'max'];
+
+const TIME_KEYWORDS = [
+  'เวลาที่ใช้',
+  'ระยะเวลา',
+  'duration',
+  'time spent',
+  'elapsed',
+  'seconds',
+  'วินาที',
+];
 
 const NOTE_KEYWORDS = ['หมายเหตุ', 'บันทึก', 'ข้อเสนอแนะ', 'สถานะ', 'note', 'remark', 'comment'];
 
@@ -162,21 +191,29 @@ export function normalizeGradeLabel(raw: string): { grade: string; classroom: st
     return { grade, classroom };
   }
 
-  const slashRoomMatch = cleaned.match(/^([1-3])\s*\/\s*(\d+)$/);
+  // Shorthand like "1/1", "2/1", "3/1", "6/1"
+  const slashRoomMatch = cleaned.match(/^([1-6])\s*\/\s*(\d+)$/);
   if (slashRoomMatch) {
     const level = slashRoomMatch[1];
     const room = slashRoomMatch[2];
     return { grade: `ม.${level}`, classroom: `ม.${level}/${room}` };
   }
 
-  const enGradeMatch = cleaned.match(/(?:grade|gr\.?)\s*(7|8|9)/i);
+  const enGradeMatch = cleaned.match(/(?:grade|gr\.?)\s*(7|8|9|10|11|12)/i);
   if (enGradeMatch) {
-    const map: Record<string, string> = { '7': 'ม.1', '8': 'ม.2', '9': 'ม.3' };
+    const map: Record<string, string> = {
+      '7': 'ม.1',
+      '8': 'ม.2',
+      '9': 'ม.3',
+      '10': 'ม.4',
+      '11': 'ม.5',
+      '12': 'ม.6',
+    };
     const grade = map[enGradeMatch[1]] ?? cleaned;
     return { grade, classroom: grade };
   }
 
-  if (/^[1-3]$/.test(cleaned)) {
+  if (/^[1-6]$/.test(cleaned)) {
     return { grade: `ม.${cleaned}`, classroom: `ม.${cleaned}` };
   }
 
@@ -198,12 +235,14 @@ export function inferTabTestMode(title: string): 'pre-only' | 'post-only' | null
     lower.includes('pre test') ||
     lower.includes('pretest') ||
     lower.includes('ก่อนเรียน') ||
+    lower.includes('ก่อนเล่น') ||
     /\bpre\b/.test(lower);
   const hasPost =
     lower.includes('post-test') ||
     lower.includes('post test') ||
     lower.includes('posttest') ||
     lower.includes('หลังเรียน') ||
+    lower.includes('หลังเล่น') ||
     /\bpost\b/.test(lower);
 
   if (hasPre && !hasPost) return 'pre-only';
@@ -228,7 +267,6 @@ export function parseScoreCell(raw: string | undefined): {
     return { value: null, detectedMax: null };
   }
 
-  // Pattern: "18 / 20" or "18/20 คะแนน"
   const fractionMatch = cleaned.match(
     /^(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)(?:\s*(?:คะแนน|pts?|points?))?$/i
   );
@@ -240,7 +278,6 @@ export function parseScoreCell(raw: string | undefined): {
     }
   }
 
-  // Pattern: "85%" or "85.5 %"
   const pctMatch = cleaned.match(/^(-?\d+(?:\.\d+)?)\s*%$/);
   if (pctMatch) {
     const val = Number(pctMatch[1]);
@@ -249,7 +286,6 @@ export function parseScoreCell(raw: string | undefined): {
     }
   }
 
-  // Pattern: plain number or number with "คะแนน" / "pts"
   const numMatch = cleaned.match(/^(-?\d+(?:\.\d+)?)(?:\s*(?:คะแนน|pts?|points?))?$/i);
   if (numMatch) {
     const val = Number(numMatch[1]);
@@ -262,7 +298,8 @@ export function parseScoreCell(raw: string | undefined): {
 }
 
 function extractMaxFromHeader(header: string): number | null {
-  const match = header.match(/[(/\[]\s*(?:เต็ม\s*)?(\d+(?:\.\d+)?)\s*(?:คะแนน)?\s*[)\]]?/);
+  // Matches "(/10)", "(เต็ม 20)", "/20", "[10 คะแนน]"
+  const match = header.match(/(?:[(/\[]\s*\/?\s*(?:เต็ม\s*)?)(\d+(?:\.\d+)?)\s*(?:คะแนน)?\s*[)\]]?/);
   if (match) {
     const num = Number(match[1]);
     if (Number.isFinite(num) && num >= 5 && num <= 1000) {
@@ -277,8 +314,10 @@ function matchHeaderScore(cell: string, keywords: string[]): number {
   if (!lower) return 0;
 
   const isDiffCol =
+    lower.includes('ส่วนต่าง') ||
     lower.includes('ผลต่าง') ||
     lower.includes('พัฒนาการ') ||
+    lower.includes('พัฒนา (') ||
     lower.includes('เปลี่ยนแปลง') ||
     lower.includes('เพิ่ม') ||
     lower.includes('diff') ||
@@ -309,7 +348,6 @@ function matchHeaderScore(cell: string, keywords: string[]): number {
     }
   }
 
-  // Prefer raw score columns over percentage columns, without rejecting % columns outright
   if (
     best > 0 &&
     isPctCol &&
@@ -332,6 +370,18 @@ function isSummaryOrEmptyTab(title: string): boolean {
     lower.startsWith('สรุปภาพรวม') ||
     lower.startsWith('สรุปผลรวม')
   );
+}
+
+function detectCorrectnessColumns(headers: string[]): Array<{ colIndex: number; qNum: number }> {
+  const cols: Array<{ colIndex: number; qNum: number }> = [];
+  headers.forEach((h, idx) => {
+    const trimmed = (h ?? '').trim();
+    const match = trimmed.match(/^(?:ถูกข้อ|correct\s*q?|q)\s*(\d+)$/i);
+    if (match) {
+      cols.push({ colIndex: idx, qNum: Number(match[1]) });
+    }
+  });
+  return cols.sort((a, b) => a.qNum - b.qNum);
 }
 
 export function detectColumnMapping(rows: string[][]): ColumnMapping {
@@ -383,22 +433,22 @@ export function detectColumnMapping(rows: string[][]): ColumnMapping {
   const studentIdCol = pickBestCol(ID_KEYWORDS);
   const testTypeCol = pickBestCol(TEST_TYPE_KEYWORDS);
   const maxScoreCol = pickBestCol(MAX_SCORE_KEYWORDS);
+  const timeCol = pickBestCol(TIME_KEYWORDS);
   let singleScoreCol = preScoreCol === -1 && postScoreCol === -1 ? pickBestCol(SCORE_KEYWORDS) : -1;
   const noteCol = pickBestCol(NOTE_KEYWORDS);
 
-  // Smart content-based fallback if headers were non-standard
+  // Content-based fallback if headers were non-standard
   const sampleRows = rows.slice(bestHeaderRow + 1, bestHeaderRow + 21);
   if (sampleRows.length > 0) {
     const colCount = Math.max(headerRow.length, ...sampleRows.map((r) => r.length));
 
-    // Fallback for grade column by inspecting values like ม.1, ม.2, ม.3
     if (gradeCol === -1) {
       for (let c = 0; c < colCount; c++) {
         if (usedCols.has(c)) continue;
         let gradeHits = 0;
         for (const r of sampleRows) {
           const val = (r[c] ?? '').trim();
-          if (/^(?:ม\.?\s*[1-6]|m\.?\s*[1-6]|มัธยม)/i.test(val)) gradeHits++;
+          if (/^(?:ม\.?\s*[1-6]|m\.?\s*[1-6]|มัธยม|[1-6]\/\d+)/i.test(val)) gradeHits++;
         }
         if (gradeHits >= Math.max(2, sampleRows.length * 0.4)) {
           gradeCol = c;
@@ -408,7 +458,6 @@ export function detectColumnMapping(rows: string[][]): ColumnMapping {
       }
     }
 
-    // Fallback for name column: pick first text-heavy column that isn't timestamp/numeric/grade
     if (nameCol === -1) {
       for (let c = 0; c < colCount; c++) {
         if (usedCols.has(c)) continue;
@@ -430,7 +479,6 @@ export function detectColumnMapping(rows: string[][]): ColumnMapping {
       }
     }
 
-    // Fallback for numeric score columns if no Pre/Post/Score columns matched headers
     if (preScoreCol === -1 && postScoreCol === -1 && singleScoreCol === -1) {
       const numericCols: number[] = [];
       for (let c = 0; c < colCount; c++) {
@@ -446,7 +494,6 @@ export function detectColumnMapping(rows: string[][]): ColumnMapping {
             prevVal = parsed.value;
           }
         }
-        // Skip 1,2,3,4... index columns
         const looksLikeRowNumber = scoreHits >= 3 && sequentialHits >= scoreHits - 2;
         if (scoreHits >= Math.max(2, sampleRows.length * 0.4) && !looksLikeRowNumber) {
           numericCols.push(c);
@@ -472,6 +519,7 @@ export function detectColumnMapping(rows: string[][]): ColumnMapping {
     singleScoreCol,
     testTypeCol,
     maxScoreCol,
+    timeCol,
     noteCol,
   };
 }
@@ -492,6 +540,14 @@ function classifyTestType(raw: string): 'pre' | 'post' | null {
   if (!lower) return null;
   if (lower.includes('pre') || lower.includes('ก่อน') || lower.includes('ครั้งที่ 1')) return 'pre';
   if (lower.includes('post') || lower.includes('หลัง') || lower.includes('ครั้งที่ 2')) return 'post';
+  return null;
+}
+
+function parseBoolItem(raw: string | undefined): boolean | null {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'ถูก' || v === 'yes') return true;
+  if (v === '0' || v === 'false' || v === 'ผิด' || v === 'no') return false;
   return null;
 }
 
@@ -547,6 +603,7 @@ export function parseSpreadsheetTabs(
   const tabInfos: ParsedTabInfo[] = [];
   const rawRecords: Array<{
     key: string;
+    sessionId?: string;
     studentCode: string;
     name: string;
     grade: string;
@@ -555,11 +612,16 @@ export function parseSpreadsheetTabs(
     preScore: number | null;
     postScore: number | null;
     rowMaxScore: number | null;
+    preTimeSec: number | null;
+    postTimeSec: number | null;
+    preItems?: Array<boolean | null>;
+    postItems?: Array<boolean | null>;
     note?: string;
   }> = [];
 
   const allObservedScores: number[] = [];
   const allDetectedMaxes: number[] = [];
+  let maxQuestionCount = 0;
 
   const nonSummaryTabs = activeTabs.filter((t) => !isSummaryOrEmptyTab(t.title));
 
@@ -584,6 +646,10 @@ export function parseSpreadsheetTabs(
     const override = mappingOverrides[tab.title] ?? {};
     const mapping: ColumnMapping = { ...baseMapping, ...override };
     const headers = tab.rows[mapping.headerRowIndex] ?? [];
+    const itemCols = detectCorrectnessColumns(headers);
+    if (itemCols.length > maxQuestionCount) {
+      maxQuestionCount = itemCols.length;
+    }
 
     if (mapping.preScoreCol >= 0) {
       const m = extractMaxFromHeader(headers[mapping.preScoreCol] ?? '');
@@ -653,6 +719,9 @@ export function parseSpreadsheetTabs(
           }
         }
 
+        const rowTestPhase =
+          mapping.testTypeCol >= 0 ? classifyTestType(row[mapping.testTypeCol] ?? '') : null;
+
         let preScore: number | null = null;
         let postScore: number | null = null;
         let rowMaxScore: number | null = null;
@@ -696,13 +765,12 @@ export function parseSpreadsheetTabs(
           }
         } else if (mode === 'long') {
           const p = parseScoreCell(row[mapping.singleScoreCol]);
-          const testType = classifyTestType(row[mapping.testTypeCol] ?? '');
           if (p.detectedMax) {
             rowMaxScore = rowMaxScore ?? p.detectedMax;
             allDetectedMaxes.push(p.detectedMax);
           }
-          if (testType === 'pre') preScore = p.value;
-          else if (testType === 'post') postScore = p.value;
+          if (rowTestPhase === 'pre') preScore = p.value;
+          else if (rowTestPhase === 'post') postScore = p.value;
         } else if (mode === 'pre-only') {
           const colIdx = mapping.preScoreCol >= 0 ? mapping.preScoreCol : mapping.singleScoreCol;
           const p = parseScoreCell(row[colIdx]);
@@ -726,17 +794,45 @@ export function parseSpreadsheetTabs(
         if (preScore !== null) allObservedScores.push(preScore);
         if (postScore !== null) allObservedScores.push(postScore);
 
-        const note = mapping.noteCol >= 0 ? (row[mapping.noteCol] ?? '').trim() : undefined;
-        const mergeKey = `${displayName.toLowerCase().replace(/\s+/g, ' ')}|${grade}`;
+        // Parse time spent & item correctness for this row's phase
+        const parsedTime = mapping.timeCol >= 0 ? parseScoreCell(row[mapping.timeCol]).value : null;
+        let preTimeSec: number | null = null;
+        let postTimeSec: number | null = null;
+        let preItems: Array<boolean | null> | undefined;
+        let postItems: Array<boolean | null> | undefined;
 
-        // Only keep rows separate when a paired row ALREADY has both Pre & Post scores;
-        // single-side rows always share mergeKey so separate Pre/Post tabs or rows pair cleanly!
-        const hasBothScoresOnRow = preScore !== null && postScore !== null;
-        const recordKey =
-          mode === 'paired' && hasBothScoresOnRow ? `${tab.title}|${r}|${mergeKey}` : mergeKey;
+        const rowItems =
+          itemCols.length > 0 ? itemCols.map((c) => parseBoolItem(row[c.colIndex])) : undefined;
+
+        const effectivePhase: 'pre' | 'post' =
+          rowTestPhase ??
+          (postScore !== null && preScore === null ? 'post' : postScore !== null ? 'post' : 'pre');
+
+        if (effectivePhase === 'pre') {
+          preTimeSec = parsedTime;
+          preItems = rowItems;
+        } else {
+          postTimeSec = parsedTime;
+          postItems = rowItems;
+        }
+
+        const note = mapping.noteCol >= 0 ? (row[mapping.noteCol] ?? '').trim() : undefined;
+
+        // Smart deduplication key:
+        // 1. If Session ID exists (like Geo Blitz: smoke_test_01 has both Pre & Post rows!), merge by Session ID!
+        // 2. If Test Type column exists (Pre/Post logged as separate rows), merge by name + grade!
+        // 3. Otherwise, merge single-side rows by name + grade.
+        const looksLikeSessionId = rawId && (rawId.length >= 4 || mapping.testTypeCol >= 0);
+        const nameGradeKey = `${displayName.toLowerCase().replace(/\s+/g, ' ')}|${grade}`;
+        const recordKey = looksLikeSessionId
+          ? `sid:${rawId.toLowerCase()}`
+          : mapping.testTypeCol >= 0 || mode !== 'paired' || preScore === null || postScore === null
+          ? nameGradeKey
+          : `${tab.title}|${r}|${nameGradeKey}`;
 
         rawRecords.push({
           key: recordKey,
+          sessionId: rawId || undefined,
           studentCode: rawId || String(detectedStudentCount + 1),
           name: displayName,
           grade,
@@ -745,6 +841,10 @@ export function parseSpreadsheetTabs(
           preScore,
           postScore,
           rowMaxScore,
+          preTimeSec,
+          postTimeSec,
+          preItems,
+          postItems,
           note: note || undefined,
         });
 
@@ -763,7 +863,7 @@ export function parseSpreadsheetTabs(
     });
   }
 
-  // Merge records sharing the same key (critical for long format or separate Pre-Test & Post-Test tabs!)
+  // Merge records sharing the same Session ID or Name+Grade key
   const mergedMap = new Map<string, (typeof rawRecords)[number]>();
   for (const rec of rawRecords) {
     const existing = mergedMap.get(rec.key);
@@ -772,6 +872,10 @@ export function parseSpreadsheetTabs(
     } else {
       if (rec.preScore !== null) existing.preScore = rec.preScore;
       if (rec.postScore !== null) existing.postScore = rec.postScore;
+      if (rec.preTimeSec !== null) existing.preTimeSec = rec.preTimeSec;
+      if (rec.postTimeSec !== null) existing.postTimeSec = rec.postTimeSec;
+      if (rec.preItems) existing.preItems = rec.preItems;
+      if (rec.postItems) existing.postItems = rec.postItems;
       if (rec.rowMaxScore !== null && existing.rowMaxScore === null) {
         existing.rowMaxScore = rec.rowMaxScore;
       }
@@ -810,6 +914,7 @@ export function parseSpreadsheetTabs(
 
     students.push({
       id: `stu-${idx++}`,
+      sessionId: item.sessionId,
       studentCode: item.studentCode,
       name: item.name,
       grade: item.grade,
@@ -821,6 +926,10 @@ export function parseSpreadsheetTabs(
       gain,
       gainPct,
       relativeGainPct,
+      preTimeSec: item.preTimeSec,
+      postTimeSec: item.postTimeSec,
+      preItems: item.preItems,
+      postItems: item.postItems,
       status,
       note: item.note,
     });
@@ -838,8 +947,50 @@ export function parseSpreadsheetTabs(
     grades: sortGradeLabels(Array.from(gradeSet)),
     classrooms: sortGradeLabels(Array.from(roomSet)),
     maxScore: globalMaxScore,
+    questionCount: maxQuestionCount,
     tabInfos,
   };
+}
+
+export function computeItemAccuracyStats(
+  students: StudentRecord[],
+  questionCount: number
+): ItemAccuracyStat[] {
+  if (questionCount <= 0) return [];
+  return Array.from({ length: questionCount }, (_, idx) => {
+    let preAnswered = 0;
+    let preCorrect = 0;
+    let postAnswered = 0;
+    let postCorrect = 0;
+
+    for (const s of students) {
+      const preVal = s.preItems?.[idx];
+      if (preVal !== null && preVal !== undefined) {
+        preAnswered++;
+        if (preVal) preCorrect++;
+      }
+      const postVal = s.postItems?.[idx];
+      if (postVal !== null && postVal !== undefined) {
+        postAnswered++;
+        if (postVal) postCorrect++;
+      }
+    }
+
+    const preCorrectRate =
+      preAnswered > 0 ? Number(((preCorrect / preAnswered) * 100).toFixed(1)) : 0;
+    const postCorrectRate =
+      postAnswered > 0 ? Number(((postCorrect / postAnswered) * 100).toFixed(1)) : 0;
+
+    return {
+      questionLabel: `ข้อ ${idx + 1}`,
+      questionNumber: idx + 1,
+      preCorrectRate,
+      postCorrectRate,
+      preAnswered,
+      postAnswered,
+      delta: Number((postCorrectRate - preCorrectRate).toFixed(1)),
+    };
+  });
 }
 
 function calcMean(values: number[]): number {
@@ -883,11 +1034,12 @@ export function computeGroupStats(
   const postMax = postScores.length > 0 ? Math.max(...postScores) : 0;
 
   const gains = paired.map((s) => s.gain!);
-  const avgGain = gains.length > 0 ? calcMean(gains) : postMean - preMean;
+  const avgGain = gains.length > 0 ? calcMean(gains) : postScores.length > 0 ? postMean - preMean : 0;
   const avgGainPctOfMax = maxScore > 0 ? (avgGain / maxScore) * 100 : 0;
 
   const denom = maxScore - preMean;
-  const normalizedGain = denom > 0 ? ((postMean - preMean) / denom) * 100 : 0;
+  const normalizedGain =
+    paired.length > 0 && denom > 0 ? ((postMean - preMean) / denom) * 100 : 0;
 
   const improvedCount = paired.filter((s) => s.status === 'improved').length;
   const sameCount = paired.filter((s) => s.status === 'same').length;
@@ -933,7 +1085,7 @@ export function computeScoreDistribution(
   maxScore: number
 ): DistributionBin[] {
   const binCount = 5;
-  const safeMax = maxScore > 0 ? maxScore : 20;
+  const safeMax = maxScore > 0 ? maxScore : 10;
   const step = safeMax / binCount;
 
   const bins: DistributionBin[] = Array.from({ length: binCount }, (_, idx) => {
@@ -974,7 +1126,7 @@ export function computeScoreDistribution(
 
 export function exportStudentsToCsv(students: StudentRecord[], filename: string) {
   const headers = [
-    'รหัส/เลขที่',
+    'Session ID / รหัส',
     'ชื่อ-สกุล',
     'ระดับชั้น',
     'ห้องเรียน',
@@ -983,6 +1135,8 @@ export function exportStudentsToCsv(students: StudentRecord[], filename: string)
     'คะแนนเต็ม',
     'พัฒนาการ (คะแนน)',
     'พัฒนาการ (% ของคะแนนเต็ม)',
+    'เวลา Pre (วินาที)',
+    'เวลา Post (วินาที)',
     'สถานะ',
     'แท็บข้อมูล',
   ];
@@ -991,7 +1145,7 @@ export function exportStudentsToCsv(students: StudentRecord[], filename: string)
     improved: 'พัฒนาขึ้น',
     same: 'คงที่',
     declined: 'ลดลง',
-    incomplete: 'ข้อมูลไม่ครบ',
+    incomplete: 'รอทำ Post-Test',
   };
 
   const escapeCsv = (val: string | number | null | undefined) => {
@@ -1015,6 +1169,8 @@ export function exportStudentsToCsv(students: StudentRecord[], filename: string)
         s.maxScore,
         s.gain ?? '',
         s.gainPct !== null ? `${s.gainPct}%` : '',
+        s.preTimeSec ?? '',
+        s.postTimeSec ?? '',
         statusLabels[s.status],
         s.sourceTab,
       ]

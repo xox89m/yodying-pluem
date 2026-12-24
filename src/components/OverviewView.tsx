@@ -12,12 +12,13 @@ import {
   Legend,
 } from 'recharts';
 import { ArrowUpRight, ArrowDownRight, Minus, ChevronRight } from 'lucide-react';
-import { DistributionBin, GroupStats, StudentRecord } from '../types/analytics';
+import { DistributionBin, GroupStats, ItemAccuracyStat, StudentRecord } from '../types/analytics';
 
 interface OverviewViewProps {
   overallStats: GroupStats;
   gradeStats: GroupStats[];
   distribution: DistributionBin[];
+  itemAccuracyStats: ItemAccuracyStat[];
   students: StudentRecord[];
   maxScore: number;
   selectedGrade: string;
@@ -31,6 +32,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   overallStats,
   gradeStats,
   distribution,
+  itemAccuracyStats,
   students,
   maxScore,
   selectedGrade,
@@ -504,6 +506,86 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Question-by-Question Item Analysis (automatically shown for Geo Blitz ถูกข้อ 1..10 sheets) */}
+      {itemAccuracyStats.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="mb-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              วิเคราะห์อัตราตอบถูกรายข้อ (ข้อ 1 – ข้อ {itemAccuracyStats.length})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              เปรียบเทียบร้อยละของผู้ตอบถูกในรอบ Pre-Test และ Post-Test เพื่อดูหัวข้อที่นักเรียนเข้าใจขึ้นหรือควรทบทวน
+            </p>
+          </div>
+
+          <div className="h-[290px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={itemAccuracyStats}
+                margin={{ top: 12, right: 12, left: -12, bottom: 4 }}
+                barGap={4}
+              >
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                <XAxis
+                  dataKey="questionLabel"
+                  tick={{ fill: '#334155', fontSize: 12 }}
+                  axisLine={{ stroke: '#CBD5E1' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  domain={[0, 100]}
+                  unit="%"
+                  tick={{ fill: '#64748B', fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={{ fill: '#F1F5F9' }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload || payload.length === 0) return null;
+                    const item = payload[0]?.payload as ItemAccuracyStat;
+                    return (
+                      <div className="bg-white border border-slate-200 rounded-lg shadow-sm p-3 text-xs font-mono tabular-nums">
+                        <p className="font-sans font-semibold text-slate-900 mb-1.5">
+                          {item.questionLabel}
+                        </p>
+                        <div className="flex justify-between gap-4 text-slate-600">
+                          <span className="font-sans">Pre-Test ตอบถูก:</span>
+                          <span>
+                            {item.preCorrectRate}% ({item.preAnswered} คน)
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-4 text-teal-700 mt-0.5">
+                          <span className="font-sans">Post-Test ตอบถูก:</span>
+                          <span className="font-semibold">
+                            {item.postCorrectRate}% ({item.postAnswered} คน)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} iconType="square" />
+                <Bar
+                  dataKey="preCorrectRate"
+                  name="Pre-Test ตอบถูก (%)"
+                  fill={PRE_COLOR}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={32}
+                />
+                <Bar
+                  dataKey="postCorrectRate"
+                  name="Post-Test ตอบถูก (%)"
+                  fill={POST_COLOR}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={32}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

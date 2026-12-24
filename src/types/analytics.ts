@@ -29,15 +29,17 @@ export interface ColumnMapping {
   singleScoreCol: number;
   testTypeCol: number;
   maxScoreCol: number;
+  timeCol: number;
   noteCol: number;
 }
 
 export interface StudentRecord {
   id: string;
+  sessionId?: string;
   studentCode: string;
   name: string;
   grade: string; // Canonical: "ม.1", "ม.2", "ม.3", etc.
-  classroom: string; // e.g., "ม.1/1" or "ม.1"
+  classroom: string; // e.g., "ม.2/1" or "ม.2"
   sourceTab: string;
   preScore: number | null;
   postScore: number | null;
@@ -45,8 +47,22 @@ export interface StudentRecord {
   gain: number | null; // postScore - preScore
   gainPct: number | null; // (gain / maxScore) * 100
   relativeGainPct: number | null; // ((post - pre) / pre) * 100 when pre > 0
+  preTimeSec?: number | null;
+  postTimeSec?: number | null;
+  preItems?: Array<boolean | null>; // ถูกข้อ 1..N (Pre-Test)
+  postItems?: Array<boolean | null>; // ถูกข้อ 1..N (Post-Test)
   status: 'improved' | 'same' | 'declined' | 'incomplete';
   note?: string;
+}
+
+export interface ItemAccuracyStat {
+  questionLabel: string;
+  questionNumber: number;
+  preCorrectRate: number;
+  postCorrectRate: number;
+  preAnswered: number;
+  postAnswered: number;
+  delta: number;
 }
 
 export interface ParsedTabInfo {
@@ -64,6 +80,7 @@ export interface ParsedDataset {
   grades: string[];
   classrooms: string[];
   maxScore: number;
+  questionCount: number;
   tabInfos: ParsedTabInfo[];
 }
 
